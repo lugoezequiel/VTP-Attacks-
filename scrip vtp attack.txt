@@ -2,8 +2,8 @@
 """
 vtp_scapy.py - Send simple VTP v1 advertisement to create or delete a VLAN.
 USAGE:
-  sudo python3 vtp_scapy.py -i eth0 -d Ezequiel -r 10 create 50 LAB50
-  sudo python3 vtp_scapy.py -i eth0 -d Ezequiel -r 11 delete 50
+  sudo python3 vtp_scapy.py -i eth0 -d Ezequiel -r 10 create 30 attack
+  sudo python3 vtp_scapy.py -i eth0 -d Ezequiel -r 11 delete 30
 
 Notes:
 - iface: network interface connected to the switch (trunk port).
@@ -113,4 +113,5 @@ def main():
     print("[+] Packets sent. Check switch with 'show vlan brief' and 'show vtp status'.")
 
 if __name__ == "__main__":
+
     main()
